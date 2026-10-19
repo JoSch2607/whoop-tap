@@ -63,6 +63,15 @@
     letter-spacing: 0.08em; color: var(--muted); margin: 18px 0 8px;
   }
   h2.group:first-child { margin-top: 2px; }
+  h2.group.toggle {
+    cursor: pointer; user-select: none; display: flex; align-items: center;
+    gap: 6px; padding: 6px 0; margin-bottom: 2px;
+  }
+  h2.group.toggle .caret { font-size: 10px; width: 10px; }
+  h2.group .groupn {
+    background: var(--surface-hi); color: var(--muted); border-radius: 9px;
+    padding: 1px 7px; font-size: 10px; letter-spacing: 0;
+  }
   .tile {
     appearance: none; border: 1px solid var(--line); background: var(--surface);
     color: var(--text); border-radius: 16px; padding: 16px 6px 12px;
@@ -191,6 +200,13 @@ const GROUPS = [
   { title: "Symptoms", kinds: [
     { kind: "cough",       icon: "🤧",  label: "Cough" },
   ]},
+  // Folded away until tapped, and it stays how it was left. `collapsed` is
+  // the default for a phone that has never opened it; the remembered state
+  // wins after that.
+  { title: "Misc", collapsed: true, kinds: [
+    { kind: "journal",     icon: "📓",  label: "Journaled" },
+    { kind: "masturbate",  icon: "🔒",  label: "Masturbated" },
+  ]},
 ];
 const KINDS = GROUPS.flatMap(g => g.kinds);
 const BY_ID = Object.fromEntries(KINDS.map(k => [k.id || k.kind, k]));
@@ -203,6 +219,7 @@ const DAY_CUTOFF_HOUR = 5;
 const CFG_KEY = "whooptap.cfg";
 const EV_KEY  = "whooptap.events";
 const ORPHAN_KEY = "whooptap.orphans";
+const OPEN_KEY   = "whooptap.open";
 
 // ── Storage. Every access is guarded: Safari throws in private mode and can
 // evict a home-screen app's storage, and neither must break the buttons.
@@ -222,6 +239,22 @@ let events = store.get(EV_KEY, []);
 // Old files a correction failed to delete. Retried on every flush; until one
 // succeeds the repo holds a duplicate, which the fold resolves by `rev`.
 let orphans = store.get(ORPHAN_KEY, []);
+// Which collapsible groups the viewer left open, by title. Per-phone
+// convenience only — losing it costs an extra tap and nothing else, which is
+// exactly what localStorage is safe for.
+let openGroups = store.get(OPEN_KEY, []);
+
+function isOpen(g) {
+  return g.collapsed ? openGroups.includes(g.title) : true;
+}
+
+function toggleGroup(title) {
+  openGroups = openGroups.includes(title)
+    ? openGroups.filter(t => t !== title)
+    : [...openGroups, title];
+  store.set(OPEN_KEY, openGroups);
+  render();
+}
 
 // ── Time helpers ────────────────────────────────────────────────────────────
 
@@ -411,14 +444,25 @@ function render() {
     counts[id] = (counts[id] || 0) + 1;
   });
 
-  $("grid").innerHTML = GROUPS.map(g => `
-    <h2 class="group">${g.title}</h2>
-    <div class="tiles">` + g.kinds.map(k => {
+  $("grid").innerHTML = GROUPS.map(g => {
+    const open = isOpen(g);
+    const tiles = g.kinds.map(k => {
       const id = k.id || k.kind, n = counts[id] || 0;
       return `<button class="tile" data-id="${id}">
         ${n ? `<span class="n">${n}</span>` : ""}
         <span class="ico">${k.icon}</span><span>${k.label}</span></button>`;
-    }).join("") + `</div>`).join("");
+    }).join("");
+    if (!g.collapsed)
+      return `<h2 class="group">${g.title}</h2><div class="tiles">${tiles}</div>`;
+    // A collapsed group still shows its tap count, so folding it away never
+    // hides that something was recorded.
+    const n = g.kinds.reduce((t, k) => t + (counts[k.id || k.kind] || 0), 0);
+    return `<h2 class="group toggle" data-group="${g.title}"
+              aria-expanded="${open}">
+        <span class="caret">${open ? "▾" : "▸"}</span> ${g.title}
+        ${n && !open ? `<span class="groupn">${n}</span>` : ""}
+      </h2>` + (open ? `<div class="tiles">${tiles}</div>` : "");
+  }).join("");
 
   $("daylabel").textContent = new Date().toLocaleDateString(undefined,
     { weekday: "long", day: "numeric", month: "short" });
@@ -549,6 +593,8 @@ $("test").onclick = async () => {
 // ── Wiring ──────────────────────────────────────────────────────────────────
 
 $("grid").addEventListener("click", e => {
+  const head = e.target.closest("h2.group.toggle");
+  if (head) return toggleGroup(head.dataset.group);
   const tile = e.target.closest(".tile");
   if (tile) tap(tile.dataset.id);
 });
