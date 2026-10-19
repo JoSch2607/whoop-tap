@@ -612,8 +612,38 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { render(); flush(); }
 });
 
-if ("serviceWorker" in navigator)
+// Keep the installed app on the current build.
+//
+// The service worker serves network-first, so a RELOAD always gets the latest
+// files — but an installed iOS app resumed from the app switcher never
+// navigates, so nothing re-requests index.html and it can sit on a months-old
+// build indefinitely. New buttons simply never appear. So: ask for an update
+// whenever the app comes back to the foreground, and reload once a new worker
+// actually takes over.
+if ("serviceWorker" in navigator) {
+  // True only when a worker is already in charge. On the very first install
+  // controllerchange fires as the worker claims the page, and reloading then
+  // would be a pointless flash.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+
   navigator.serviceWorker.register("sw.js").catch(() => {});
+
+  const checkForUpdate = () => {
+    if (document.hidden) return;
+    navigator.serviceWorker.getRegistration()
+      .then(r => r && r.update())
+      .catch(() => {});          // offline, or the check is simply refused
+  };
+  document.addEventListener("visibilitychange", checkForUpdate);
+  checkForUpdate();
+}
 
 // iOS gives a home-screen web app its own storage, separate from Safari's.
 // Enter the token in the Safari tab and the installed app starts empty — and
