@@ -270,6 +270,22 @@ function isoLocal(d) {
          `${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
 }
 
+function resolveTime(anchor, hh, mm) {
+  // A correction names a clock time, not a date, and the right date is not
+  // always the one the tap landed on. Correcting a 01:00 tap to "23:00" means
+  // last night -- two hours ago -- not 22 hours from now, and taking the tap's
+  // own date there pushed the event a whole reporting day forward.
+  //
+  // Resolve to whichever day puts the time NEAREST the tap. That reads 01:00
+  // -> 23:00 as yesterday, and still reads a 20:00 tap corrected to 20:15 as a
+  // quarter hour ago rather than yesterday evening.
+  const same = new Date(anchor);
+  same.setHours(hh, mm, 0, 0);
+  const prev = new Date(same);
+  prev.setDate(prev.getDate() - 1);
+  return Math.abs(same - anchor) <= Math.abs(prev - anchor) ? same : prev;
+}
+
 function activityDay(d) {
   const x = new Date(d);
   if (x.getHours() < DAY_CUTOFF_HOUR) x.setDate(x.getDate() - 1);
@@ -521,8 +537,7 @@ async function retime(id) {
     setStatus("That is not a time — use HH:MM", "err");
     return;
   }
-  const d = new Date(ev.at);
-  d.setHours(+m[1], +m[2], 0, 0);
+  const d = resolveTime(new Date(ev.at), +m[1], +m[2]);
   // The filename carries the timestamp, so a correction is a new file plus a
   // removal of the old one. Push first: if that fails, nothing is lost.
   const moved = { ...ev, at: isoLocal(d), rev: (ev.rev || 0) + 1 };
