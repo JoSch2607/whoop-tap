@@ -370,6 +370,49 @@ async function remove(ev) {
 let flushing = false;
 let flushAgain = false;
 
+// Events this phone did not write — currently the workout sessions Whoop
+// recorded, published by the poll_workouts job. Without this the app shows
+// only its own taps, and an automatically detected workout would be
+// invisible until the next morning's check-in, which is the whole reason
+// the poller exists: to be able to SEE that it is working.
+//
+// Matched by file path rather than id: every local event knows the path it
+// was written to, so anything in the folder we have no path for is new to
+// this phone. One listing request, then one fetch per unknown file — on an
+// ordinary day that is zero or one.
+async function pullServerEvents() {
+  if (!cfg.token || !cfg.repo) return;
+  let listing;
+  try {
+    listing = await gh("events", "GET");
+  } catch {
+    return;                       // offline, or events/ not there yet
+  }
+  if (!Array.isArray(listing)) return;
+
+  const known = new Set(events.map(e => e.path));
+  let added = 0;
+  for (const f of listing) {
+    if (!f.name || !f.name.endsWith(".json") || known.has(f.path)) continue;
+    try {
+      const got = await gh(f.path, "GET");
+      const body = JSON.parse(decodeURIComponent(escape(atob(got.content))));
+      if (!body.kind || !body.at) continue;
+      events.push({
+        id: body.id || f.name, kind: body.kind, at: body.at,
+        rev: body.rev || 0, meta: body.meta || {},
+        path: f.path, sha: got.sha, state: "synced",
+      });
+      added++;
+    } catch { /* skip the unreadable one, keep the rest */ }
+  }
+  if (added) {
+    save();
+    render();
+    setStatus(`${added} event${added > 1 ? "s" : ""} picked up from Whoop.`, "ok");
+  }
+}
+
 async function flush() {
   // A tap during an in-flight flush must not be dropped: it would sit queued
   // until the app happened to be reopened, and the morning fold would be
@@ -625,7 +668,7 @@ $("log").addEventListener("click", e => {
 
 window.addEventListener("online", flush);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { render(); flush(); }
+  if (!document.hidden) { render(); flush(); pullServerEvents(); }
 });
 
 // Keep the installed app on the current build.
@@ -702,6 +745,7 @@ if (warning) {
   openSettings();
 } else {
   flush();
+  pullServerEvents();
 }
 </script>
 </body>
