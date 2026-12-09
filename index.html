@@ -335,7 +335,9 @@ async function gh(path, method, body) {
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`GitHub ${res.status}: ${detail.slice(0, 140)}`);
+    const err = new Error(`GitHub ${res.status}: ${detail.slice(0, 140)}`);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -355,14 +357,24 @@ async function push(ev) {
   ev.state = "synced";
 }
 
+// Returns true when the file was already gone from events/. The daily job
+// folds each day's taps into checkin_log.json and moves the files to
+// events/archive/, so an old tap's path 404s. There is nothing left to delete
+// there; failing would leave the tap stuck on the phone forever.
 async function remove(ev) {
   if (ev.state === "synced" && ev.sha) {
-    await gh(ev.path, "DELETE", {
-      message: `undo: ${ev.kind} ${hhmm(ev.at)}`,
-      sha: ev.sha,
-      branch: cfg.branch || "main",
-    });
+    try {
+      await gh(ev.path, "DELETE", {
+        message: `undo: ${ev.kind} ${hhmm(ev.at)}`,
+        sha: ev.sha,
+        branch: cfg.branch || "main",
+      });
+    } catch (err) {
+      if (err.status === 404) return true;
+      throw err;
+    }
   }
+  return false;
 }
 
 // ── Queue. A tap is recorded locally first and pushed after, so the time is
@@ -432,7 +444,11 @@ async function flush() {
             sha: o.sha, branch: cfg.branch || "main",
           });
           orphans = orphans.filter(x => x.path !== o.path);
-        } catch { /* keep it queued; the fold copes via rev meanwhile */ }
+        } catch (err) {
+          // Already folded and archived: nothing left to delete.
+          if (err.status === 404) orphans = orphans.filter(x => x.path !== o.path);
+          // otherwise keep it queued; the fold copes via rev meanwhile
+        }
       }
       for (const ev of events.filter(e => e.state !== "synced")) {
         try {
@@ -560,8 +576,9 @@ function tap(id) {
 async function undo(id) {
   const ev = events.find(e => e.id === id);
   if (!ev) return;
+  let alreadyGone = false;
   try {
-    await remove(ev);
+    alreadyGone = await remove(ev);
   } catch (err) {
     setStatus(`Could not remove it from GitHub: ${err.message}`, "err");
     return;
@@ -569,6 +586,9 @@ async function undo(id) {
   events = events.filter(e => e.id !== id);
   save();
   render();
+  if (alreadyGone)
+    setStatus("Removed here. It was already filed into the daily log, so it " +
+              "stays in that day's record.", "warn");
 }
 
 async function retime(id) {
