@@ -407,13 +407,20 @@ async function pullServerEvents() {
   if (!Array.isArray(listing)) return;
 
   const known = new Set(events.map(e => e.path));
+  // A re-timed tap whose old file failed to delete leaves a stale twin with
+  // the same id. Never import it as a second tap: it is queued in `orphans`
+  // for removal, and its id already belongs to the live tap.
+  const knownIds = new Set(events.map(e => e.id));
+  const stale = new Set(orphans.map(o => o.path));
   let added = 0;
   for (const f of listing) {
-    if (!f.name || !f.name.endsWith(".json") || known.has(f.path)) continue;
+    if (!f.name || !f.name.endsWith(".json") || known.has(f.path) ||
+        stale.has(f.path)) continue;
     try {
       const got = await gh(f.path, "GET");
       const body = JSON.parse(decodeURIComponent(escape(atob(got.content))));
       if (!body.kind || !body.at) continue;
+      if (body.id && knownIds.has(body.id)) continue;
       events.push({
         id: body.id || f.name, kind: body.kind, at: body.at,
         rev: body.rev || 0, meta: body.meta || {},
@@ -586,7 +593,8 @@ async function undo(id) {
     setStatus(`Could not remove it from GitHub: ${err.message}`, "err");
     return;
   }
-  events = events.filter(e => e.id !== id);
+  // Drop only the entry that was tapped, not everything sharing its id.
+  events = events.filter(e => e !== ev);
   save();
   render();
   if (alreadyGone)
